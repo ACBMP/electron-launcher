@@ -3,13 +3,16 @@ const {app, dialog, BrowserWindow, ipcMain, shell} = require('electron');
 const {spawn} = require('node:child_process');
 const fs = require('node:fs');
 const path = require('node:path');
-const crypto = require('node:crypto');
 const http = require('node:http');
-const https = require('node:https');
+const {EDITIONS} = require('./lib/editions');
+const detect = require('./lib/detect');
+const native = require('./lib/native');
+const {updateGame, checkRequired, InstallError} = require('./lib/updater');
 
 const CONFIG_PATH = path.join(app.getPath('userData'), 'config.json');
 
-const API_BASE = 'https://api.assassins.network';
+// Overridable from source checkouts only, to run against a local API.
+const API_BASE = (!app.isPackaged && process.env.ACB_API_BASE) || 'https://api.assassins.network';
 
 function readConfig() {
 	return fs.existsSync(CONFIG_PATH)
@@ -26,21 +29,13 @@ ipcMain.handle('get-config', async () => readConfig());
 
 // Save config
 ipcMain.handle('set-config', async (event, newConfig) => {
-	const merged = {...readConfig(), ...newConfig};
+	// Pages send back the whole config they read when they opened. Folders and
+	// versions change behind their back (an install running in the background),
+	// so those only change through their own calls below.
+	const {installs, edition, nativeSource, ...rest} = newConfig;
+	const merged = {...readConfig(), ...rest};
 	writeConfig(merged);
 	return merged;
-});
-
-// Folder picker
-ipcMain.handle('pick-install-dir', async () => {
-	const result = await dialog.showOpenDialog({
-		properties: ['openDirectory', 'createDirectory'],
-	});
-	if (result.canceled || result.filePaths.length === 0) {
-		return null;
-	}
-
-	return result.filePaths[0];
 });
 
 function createWindow() {
@@ -640,38 +635,66 @@ ipcMain.handle('open-login-page', () => {
 	mainWindow.loadFile(path.join(__dirname, 'login.html'));
 });
 
-// Each game gets its own folder under the install path. install-game creates
-// it and the patch manifest's file_location paths are relative to it, so every
-// other place that touches game files has to agree on this.
+// --- Versions and folders ----------------------------------------------------
 //
-// Players who already had the game often pick the game folder itself (the one
-// with ACBMP.exe or the retail exe in it) instead of a parent folder. Use that
-// folder as-is rather than creating a second copy inside it.
-function gameDir(installPath, game) {
-	const nested = path.join(installPath, game);
-	const isGameFolder = ['ACBMP.exe', 'AssassinsCreedBrotherhood.exe']
-		.some(name => fs.existsSync(path.join(installPath, name)));
-	if (!fs.existsSync(nested) && isGameFolder) {
-		return installPath;
-	}
-	return nested;
+// config.installs[edition] = {path, installedVersion}, where `path` is the game
+// folder itself. Launchers up to 1.0.3 stored a single `installPath`, which was
+// either that folder or the parent of an `acb` folder.
+
+// Set while an install runs; there's only ever one.
+let installing = false;
+
+function legacyGameDir(installPath) {
+	const nested = path.join(installPath, 'acb');
+	return !fs.existsSync(nested) && detect.isGameDir(installPath, 'windows') ? installPath : nested;
 }
 
-// The patch only delivers the multiplayer files; it goes on top of a retail
-// copy of the game, which has to supply these.
-const BASE_GAME_FILES = ['AssassinsCreedBrotherhood.exe', 'binkw32.dll', 'DataPC.forge'];
-
-function missingBaseGameFiles(dir) {
-	return BASE_GAME_FILES.filter(name => !fs.existsSync(path.join(dir, name)));
+function currentEdition(config) {
+	if (process.platform !== 'linux') {
+		return 'windows';
+	}
+	if (EDITIONS[config.edition]) {
+		return config.edition;
+	}
+	// Someone who already set up the Windows version keeps it until they switch.
+	return config.installPath ? 'windows' : 'native';
 }
 
-function baseGameError(dir) {
-	const missing = missingBaseGameFiles(dir);
-	if (missing.length === 0) {
-		return null;
+function storedInstall(config, edition) {
+	const stored = config.installs?.[edition];
+	if (stored?.path) {
+		return stored;
 	}
-	return `${dir} is not an Assassin's Creed Brotherhood install (missing ${missing.join(', ')}). `
-		+ 'Choose the folder the game is installed in.';
+	if (edition === 'windows' && config.installPath) {
+		return {path: legacyGameDir(config.installPath), installedVersion: config.games?.acb?.installedVersion ?? null};
+	}
+	return null;
+}
+
+function saveInstall(edition, changes) {
+	const config = readConfig();
+	config.installs = {...config.installs, [edition]: {...storedInstall(config, edition), ...changes}};
+	writeConfig(config);
+}
+
+// The game folder in use: the stored one, else the best one found on this
+// computer. Null when there's nothing to suggest.
+async function activeInstall() {
+	const config = readConfig();
+	const edition = currentEdition(config);
+	const stored = storedInstall(config, edition);
+	if (stored) {
+		return {edition, ...stored};
+	}
+	const [found] = await detect.detectInstalls(edition);
+	if (found) {
+		return {edition, path: found.path, installedVersion: null, automatic: true};
+	}
+	return {edition, path: edition === 'native' ? detect.defaultNativeDir() : null, installedVersion: null, automatic: true};
+}
+
+function nativeSource() {
+	return detect.detectNativeSource({extra: [readConfig().nativeSource]});
 }
 
 // The patch manifest changes only when a patch is released, but every page
@@ -681,46 +704,187 @@ function baseGameError(dir) {
 const MANIFEST_TTL = 60_000;
 const manifestCache = new Map();
 
-async function patchManifest(game, {force = false} = {}) {
-	const cached = manifestCache.get(game);
+// An API from before the native version ignores `platform` and answers with the
+// Windows release. Until it's updated, read the Linux one off the file server.
+const LINUX_MANIFEST = 'https://fox.seedhost.eu/uwu/ACB/linux/latest.json';
+
+async function fetchManifest(url) {
+	const res = await fetch(url, {cache: 'no-store', signal: AbortSignal.timeout(20_000)});
+	const data = await res.json().catch(() => null);
+	if (!res.ok || !Array.isArray(data?.files) || !data.file_server) {
+		throw new Error('The patch server didn\'t answer correctly. Try again later.');
+	}
+	return data;
+}
+
+async function patchManifest(edition, {force = false} = {}) {
+	const cached = manifestCache.get(edition);
 
 	if (!force && cached && Date.now() - cached.at < MANIFEST_TTL) {
 		return cached.data;
 	}
 
-	const data = await fetch(`${API_BASE}/patch/${game}/latest`).then(r => r.json());
-	manifestCache.set(game, {at: Date.now(), data});
+	const {platform, marker} = EDITIONS[edition];
+	const isRight = manifest => manifest.files.some(file => file.file_location === marker);
+	let data = await fetchManifest(`${API_BASE}/patch/acb/latest?platform=${platform}`);
+	if (!isRight(data) && edition === 'native') {
+		data = await fetchManifest(LINUX_MANIFEST);
+	}
+	if (!isRight(data)) {
+		throw new Error(`The patch server has no release for the ${EDITIONS[edition].label}.`);
+	}
+	manifestCache.set(edition, {at: Date.now(), data});
 	return data;
 }
 
-ipcMain.handle('patch-check', async (_, game, options) => {
-	const config = readConfig();
-
-	config.games ||= {};
-
-	if (!config.games[game]) {
-		config.games[game] = {installedVersion: null};
-		writeConfig(config);
+// Links for files that aren't public. The API decides by the account's
+// privilege; the launcher only passes on what it says.
+async function requestLinks(edition, files) {
+	const {token} = readConfig();
+	const refuse = reason => ({urls: {}, denied: Object.fromEntries(files.map(file => [file.path, reason]))});
+	if (!token) {
+		return refuse('sign in first');
 	}
-
-	const gameData = config.games[game];
-
-	const patchData = await patchManifest(game, options);
-
-	if (!config.installPath) {
-		return {installed: false, upToDate: false, version: patchData.version};
+	let res;
+	try {
+		res = await fetch(`${API_BASE}/patch/acb/download`, {
+			method: 'POST',
+			headers: {'Content-Type': 'application/json', Authorization: `Bearer ${token}`},
+			body: JSON.stringify({platform: EDITIONS[edition].platform, files}),
+			signal: AbortSignal.timeout(20_000),
+		});
+	} catch {
+		throw new InstallError('Could not reach the download server. Check your connection and try again.');
 	}
+	const data = await res.json().catch(() => ({}));
+	if (res.status === 404) {
+		return refuse('full downloads are not available');
+	}
+	if (!res.ok) {
+		throw new InstallError(data.error || `The download server answered ${res.status}. Try again later.`);
+	}
+	return {urls: data.urls || {}, denied: data.denied || {}};
+}
 
-	// Not cached: a cheap stat, and it's the half that changes when the user
-	// installs or deletes files behind our back.
-	const installed = fs.existsSync(path.join(gameDir(config.installPath, game), 'ACBMP.exe'));
+ipcMain.handle('patch-check', async () => {
+	const install = await activeInstall();
+	const installed = Boolean(install.path) && fs.existsSync(path.join(install.path, EDITIONS[install.edition].marker));
+
+	let version = null;
+	try {
+		({version} = await patchManifest(install.edition));
+	} catch (error) {
+		// The patch server being down is no reason to keep someone from
+		// starting a game they have.
+		return {edition: install.edition, installed, upToDate: installed && Boolean(install.installedVersion),
+			version: install.installedVersion || '?', error: error.message};
+	}
 
 	return {
+		edition: install.edition,
 		installed,
-		upToDate: installed && gameData.installedVersion === patchData.version,
-        version: patchData.version,
+		upToDate: installed && install.installedVersion === version,
+		version,
 	};
 });
+
+// --- Choosing a folder ---------------------------------------------------------
+
+// Everything the settings page shows about the game folder.
+ipcMain.handle('install-state', async () => {
+	const install = await activeInstall();
+	const {edition} = install;
+	const manifest = await patchManifest(edition).catch(() => null);
+	const required = manifest?.required || EDITIONS[edition].required;
+	const source = edition === 'native' ? nativeSource() : null;
+	const state = {
+		platform: process.platform,
+		edition,
+		path: install.path,
+		automatic: Boolean(install.automatic),
+		folder: install.path ? {...detect.inspectDir(install.path, edition), exists: fs.existsSync(install.path)}
+			: {state: 'none', missing: []},
+		detected: await detect.detectInstalls(edition),
+		source,
+		fullDownload: false,
+		version: manifest?.version || null,
+		installedVersion: install.installedVersion || null,
+		installed: Boolean(install.path) && fs.existsSync(path.join(install.path, EDITIONS[edition].marker)),
+		installing,
+		host: edition === 'native' ? (await hostCheck(install.path)).problems : [],
+	};
+	if (manifest && install.path && state.folder.state !== 'ok') {
+		// Only accounts the server trusts can build a game folder from nothing.
+		const {missing} = await checkRequired(manifest, required, install.path, source,
+			files => requestLinks(edition, files)).catch(() => ({missing: required}));
+		state.fullDownload = missing.length === 0;
+	}
+	return state;
+});
+
+ipcMain.handle('set-edition', (_, edition) => {
+	if (process.platform === 'linux' && EDITIONS[edition] && !installing) {
+		writeConfig({...readConfig(), edition});
+	}
+});
+
+function useFolder(picked) {
+	if (installing) {
+		return {path: null, state: 'other', note: 'Wait for the installation to finish first.'};
+	}
+	const edition = currentEdition(readConfig());
+	const choice = detect.resolveChoice(picked, edition);
+	if (choice.path) {
+		const previous = storedInstall(readConfig(), edition);
+		saveInstall(edition, {path: choice.path,
+			installedVersion: previous?.path === choice.path ? previous.installedVersion : null});
+	}
+	return choice;
+}
+
+ipcMain.handle('use-install-dir', (_, dir) => useFolder(dir));
+
+async function pickFolder(title, start) {
+	let defaultPath = start || undefined;
+	while (defaultPath && !fs.existsSync(defaultPath) && path.dirname(defaultPath) !== defaultPath) {
+		defaultPath = path.dirname(defaultPath);
+	}
+	const result = await dialog.showOpenDialog(mainWindow, {
+		title,
+		defaultPath,
+		properties: ['openDirectory', 'createDirectory', 'showHiddenFiles'],
+	});
+	return result.canceled ? null : result.filePaths[0] || null;
+}
+
+ipcMain.handle('pick-install-dir', async () => {
+	const picked = await pickFolder('Choose the Assassin\'s Creed Brotherhood folder', (await activeInstall()).path);
+	return picked && useFolder(picked);
+});
+
+// The untouched Mac version the native one is built from, for people who
+// downloaded it somewhere we don't look.
+ipcMain.handle('pick-native-source', async () => {
+	const picked = await pickFolder('Choose the downloaded Mac version of the game', app.getPath('home'));
+	if (!picked) {
+		return null;
+	}
+	const choice = detect.resolveChoice(picked, 'native');
+	if (!choice.path || !detect.detectNativeSource({home: '/nonexistent', extra: [choice.path]})) {
+		return {success: false, error: 'The Mac version of the game isn\'t in that folder. '
+			+ 'It contains "Assassin\'s Creed Brotherhood.app".'};
+	}
+	writeConfig({...readConfig(), nativeSource: choice.path});
+	return {success: true};
+});
+
+ipcMain.handle('open-steam-console', () => shell.openExternal('steam://open/console'));
+
+function hostCheck(dir) {
+	return native.checkHost(dir || '/nonexistent', {libDir: path.join(app.getPath('userData'), 'lib32')});
+}
+
+ipcMain.handle('fix-host', () => native.fixMinAddr());
 
 // --- INI files -------------------------------------------------------------
 //
@@ -884,13 +1048,25 @@ function writeIni(text, updates) {
 //
 // `hide` drops sections that aren't player-facing choices; `only` limits a file
 // to the listed Section.Key entries.
-const SETTING_FILES = [
-	{file: 'patch.ini', hide: ['Logging', 'Diagnostics', 'SpawnPositionOverride']},
-	{file: 'ac_relay.ini'},
-	// claudia.ini also carries the credentials and redirect host the launcher
-	// manages itself, so only this one fix is offered.
-	{file: 'claudia.ini', only: ['Fixes.FixXInputDetection']},
-];
+const SETTING_FILES = {
+	windows: [
+		{file: 'patch.ini', hide: ['Logging', 'Diagnostics', 'SpawnPositionOverride']},
+		{file: 'ac_relay.ini'},
+		// claudia.ini also carries the credentials and redirect host the launcher
+		// manages itself, so only this one fix is offered.
+		{file: 'claudia.ini', only: ['Fixes.FixXInputDetection']},
+	],
+	// The native version splits patch.ini up by plugin. Same option names, so
+	// the copy below applies to both; plumbing and match rules stay hidden.
+	native: [
+		{file: 'mods/acb2-ui.ini', copyFrom: 'patch.ini', hide: ['Logging', 'Diagnostics', 'MenuBridge',
+			'OnlineUserSpace', 'Language', 'Ranked', 'Spectator']},
+		{file: 'mods/acb2-gameplay.ini', copyFrom: 'patch.ini',
+			only: ['AimLockPriority.Enabled', 'AimLockPriority.FollowApertureSight']},
+		{file: 'mods/ac-relay.ini'},
+		{file: 'mods/jobwake.ini'},
+	],
+};
 
 // Optional hand-written copy, for keys whose file has no comments to draw on.
 // Purely cosmetic: an option appears whether or not it's listed here, and an
@@ -959,7 +1135,7 @@ function fileOptions(spec, text) {
 		}
 
 		const key = `${spec.file}:${id}`;
-		const copy = SETTING_COPY[key] || {};
+		const copy = SETTING_COPY[`${spec.copyFrom || spec.file}:${id}`] || {};
 		const type = inferType(entry.raw);
 
 		options.push({
@@ -984,23 +1160,23 @@ function fileOptions(spec, text) {
 // The installed copy of a settings file, or — before the game is installed —
 // the pristine one from the patch's file server, so the page can show the
 // defaults up front. Null when neither exists.
-async function readSettingFile(installPath, game, file) {
-	if (installPath) {
+async function readSettingFile(install, file) {
+	if (install.path) {
 		try {
-			return await fs.promises.readFile(path.join(gameDir(installPath, game), file), 'utf8');
+			return await fs.promises.readFile(path.join(install.path, file), 'utf8');
 		} catch {
 			// Not installed yet; try the file server below.
 		}
 	}
 
 	try {
-		const manifest = await patchManifest(game);
+		const manifest = await patchManifest(install.edition);
 
-		if (!manifest.files?.some(entry => entry.file_location === file)) {
+		if (!manifest.files.some(entry => entry.file_location === file)) {
 			return null;
 		}
 
-		const res = await fetch(`${manifest.file_server}/${file}`, {signal: AbortSignal.timeout(10_000)});
+		const res = await fetch(`${manifest.file_server.replace(/\/*$/, '/')}${file}`, {signal: AbortSignal.timeout(10_000)});
 		return res.ok ? await res.text() : null;
 	} catch {
 		return null;
@@ -1013,12 +1189,13 @@ async function readSettingFile(installPath, game, file) {
 // The stored choice wins over the file because the files belong to the patch:
 // install-game hash-checks them and re-downloads any that differ, so a
 // preference that lived only on disk would silently revert on the next update.
-async function gameOptions(config, game) {
-	const stored = config.gameSettings || {};
+async function gameOptions() {
+	const install = await activeInstall();
+	const stored = readConfig().gameSettings || {};
 	const options = [];
 
-	for (const spec of SETTING_FILES) {
-		const text = await readSettingFile(config.installPath, game, spec.file);
+	for (const spec of SETTING_FILES[install.edition]) {
+		const text = await readSettingFile(install, spec.file);
 
 		if (text === null) {
 			continue;
@@ -1039,15 +1216,15 @@ async function gameOptions(config, game) {
 //
 // Only keys the file still has are written: a choice for an option the patch
 // has since dropped stays in config.json but isn't resurrected in the file.
-function applyGameSettings(installPath, game) {
-	if (!installPath) {
+function applyGameSettings({edition, path: dir}) {
+	if (!dir) {
 		return;
 	}
 
 	const stored = readConfig().gameSettings || {};
 
-	for (const spec of SETTING_FILES) {
-		const target = path.join(gameDir(installPath, game), spec.file);
+	for (const spec of SETTING_FILES[edition]) {
+		const target = path.join(dir, spec.file);
 		let text;
 
 		try {
@@ -1072,15 +1249,15 @@ function applyGameSettings(installPath, game) {
 	}
 }
 
-ipcMain.handle('get-game-settings', (_, game) => gameOptions(readConfig(), game));
+ipcMain.handle('get-game-settings', () => gameOptions());
 
-ipcMain.handle('set-game-settings', (_, game, values) => {
+ipcMain.handle('set-game-settings', async (_, values) => {
 	const config = readConfig();
 	config.gameSettings = {...config.gameSettings, ...values};
 	writeConfig(config);
 
 	try {
-		applyGameSettings(config.installPath, game);
+		applyGameSettings(await activeInstall());
 		return {success: true};
 	} catch (error) {
 		// The choice is saved either way; only writing it out failed.
@@ -1093,8 +1270,8 @@ const GAME_PASSWORD_LENGTH = 32;
 // Writes the launching player's credentials into the game's claudia.ini. The
 // game authenticates to the server with these, so the password field carries
 // the player's session token (their api_key), not a literal password.
-async function updateCredentials(installPath, username, token, game) {
-	const fPath = path.join(gameDir(installPath, game), 'claudia.ini');
+async function updateCredentials(dir, username, token) {
+	const fPath = path.join(dir, 'claudia.ini');
 	const iniText = await fs.promises.readFile(fPath, 'utf8');
 
 	await fs.promises.writeFile(
@@ -1116,55 +1293,28 @@ async function updateCredentials(installPath, username, token, game) {
 	);
 }
 
-ipcMain.handle('launch-game', async (_, config, username) => {
-	if (!config.token) {
-		return {success: false, error: 'Not signed in'};
-	}
+const LAUNCH_GRACE_MS = 5000;
 
-	const game = 'acb';
-
-	const notInstalled = baseGameError(gameDir(config.installPath, game));
-	if (notInstalled) {
-		return {success: false, error: notInstalled};
-	}
-
-	try {
-		applyGameSettings(config.installPath, game);
-		await updateCredentials(config.installPath, username, config.token, game);
-	} catch (error) {
-		return {success: false, error: `Could not write the game config: ${error.message}`};
-	}
-
-	// On Linux the game runs under Wine/Proton, which the player sets up and
-	// starts themselves — we can't know which runner or prefix they use. The
-	// .ini files above are all the game needs from us, so stop here.
-	if (process.platform !== 'win32') {
-		return {success: true, manual: true};
-	}
-
-	const exe = path.join(gameDir(config.installPath, game), 'ACBMP.exe');
-
+// Start the game and make sure it stays up. `start` returns the child process.
+function watchLaunch(start, describeExit) {
 	// spawn() reports some failures (ENOENT, EACCES, ...) as an 'error' event,
 	// which unhandled takes down the whole main process. Every other code —
 	// EPERM, or an exe blocked by antivirus, both common on Windows — is thrown
 	// synchronously instead, so both paths need handling.
 	return new Promise(resolve => {
-		let child;
-
-		try {
-			child = spawn(exe, [], {
-				cwd: path.dirname(exe),
-				detached: true,
-				stdio: 'ignore',
-			});
-		} catch (error) {
+		const failed = error => {
 			resolve({success: false, error: `Could not start the game: ${error.message}`});
+		};
+
+		let child;
+		try {
+			child = start();
+		} catch (error) {
+			failed(error);
 			return;
 		}
 
-		child.once('error', error => {
-			resolve({success: false, error: `Could not start the game: ${error.message}`});
-		});
+		child.once('error', failed);
 
 		// A process that starts and then dies at once (a crash on load, a
 		// missing DLL) looks like success to 'spawn'. Watch it briefly and
@@ -1178,25 +1328,73 @@ ipcMain.handle('launch-game', async (_, config, username) => {
 
 			child.once('exit', (code, signal) => {
 				clearTimeout(timer);
-				console.log(`ACBMP.exe exited early: code=${code} signal=${signal}`);
+				console.log(`The game exited early: code=${code} signal=${signal}`);
 
 				// Exit 0 can be a legitimate hand-off, e.g. DRM relaunching
 				// the game through its own client.
-				if (code === 0) {
-					resolve({success: true});
-					return;
-				}
-
-				// Windows crash codes are NTSTATUS values; hex is what people
-				// can search for (0xC0000135 = missing DLL, and so on).
-				const shown = code === null ? signal : `0x${(code >>> 0).toString(16).toUpperCase()}`;
-				resolve({success: false, error: `The game closed right after starting (exit code ${shown}).`});
+				resolve(code === 0 ? {success: true} : {success: false, error: describeExit(code, signal)});
 			});
 		});
 	});
-});
+}
 
-const LAUNCH_GRACE_MS = 5000;
+function launchWindows(dir) {
+	const exe = path.join(dir, 'ACBMP.exe');
+	return watchLaunch(() => spawn(exe, [], {cwd: dir, detached: true, stdio: 'ignore'}), (code, signal) => {
+		// Windows crash codes are NTSTATUS values; hex is what people
+		// can search for (0xC0000135 = missing DLL, and so on).
+		const shown = code === null ? signal : `0x${(code >>> 0).toString(16).toUpperCase()}`;
+		return `The game closed right after starting (exit code ${shown}).`;
+	});
+}
+
+async function launchNative(dir) {
+	const {env, problems} = await hostCheck(dir);
+	if (problems.length > 0) {
+		// The settings page shows what to do about each of these.
+		return {success: false, setup: true, error: problems.map(problem => problem.title).join('. ')};
+	}
+	const logFile = path.join(app.getPath('userData'), 'logs', 'acbnative.log');
+	return watchLaunch(() => native.startNative(dir, {env, logFile}),
+		(code, signal) => `The game closed right after starting (${signal || `exit code ${code}`}).\n\n`
+			+ `${native.tail(logFile, 6)}\n\nFull log: ${logFile}`);
+}
+
+ipcMain.handle('launch-game', async (_, username) => {
+	const {token} = readConfig();
+	if (!token) {
+		return {success: false, error: 'Not signed in'};
+	}
+	if (installing) {
+		return {success: false, error: 'Wait for the installation to finish first.'};
+	}
+
+	const install = await activeInstall();
+	const {edition, path: dir} = install;
+	const missing = dir ? detect.missingRequired(dir, edition) : EDITIONS[edition].required;
+	if (missing.length > 0) {
+		return {success: false, error: `The game isn't complete in ${dir || 'any folder'} (missing ${missing.join(', ')}). `
+			+ 'Check the game folder in Settings.'};
+	}
+
+	try {
+		applyGameSettings(install);
+		await updateCredentials(dir, username, token);
+	} catch (error) {
+		return {success: false, error: `Could not write the game config: ${error.message}`};
+	}
+
+	if (edition === 'native') {
+		return launchNative(dir);
+	}
+	if (process.platform === 'win32') {
+		return launchWindows(dir);
+	}
+	// The Windows version on Linux runs under Wine/Proton, which the player
+	// sets up and starts themselves — we can't know which runner or prefix they
+	// use. The .ini files above are all the game needs from us, so stop here.
+	return {success: true, manual: true};
+});
 
 ipcMain.handle('open-play-page', () => {
 	mainWindow.loadFile(path.join(__dirname, 'play.html'));
@@ -1237,222 +1435,75 @@ ipcMain.handle('get-boards', async () => {
 	return await res.json();
 });
 
-// Helper: compute hash
-function computeFileHash(filePath) {
-	return new Promise((resolve, reject) => {
-		const hash = crypto.createHash('sha256');
-		const stream = fs.createReadStream(filePath);
-		stream.on('error', reject);
-		stream.on('data', chunk => hash.update(chunk));
-		stream.on('end', () => resolve(hash.digest('hex')));
-	});
-}
+ipcMain.handle('install-game', async (event, {repair = false} = {}) => {
+	if (installing) {
+		return {success: false, error: 'An installation is already running.'};
+	}
 
-
-function downloadFile(url, dest, onProgress) {
-    return new Promise((resolve, reject) => {
-        fs.mkdirSync(path.dirname(dest), { recursive: true });
-
-        const fileStream = fs.createWriteStream(dest);
-
-        let downloadedBytes = 0;
-        let lastBytes = 0;
-        let lastTime = Date.now();
-        let speed = 0;
-
-        const request = https.get(url, (res) => {
-            if (res.statusCode !== 200) {
-                return reject(new Error(`Download failed: ${res.statusCode} (${url})`));
-            }
-
-            const totalBytes = parseInt(res.headers['content-length'] || '0');
-
-            res.on('data', (chunk) => {
-                const delta = chunk?.length ?? 0;
-                downloadedBytes += delta;
-
-                const now = Date.now();
-                const deltaTime = (now - lastTime) / 1000;
-
-                // Update speed every ~1s
-                if (deltaTime >= 1) {
-                    speed = (downloadedBytes - lastBytes) / deltaTime;
-                    lastBytes = downloadedBytes;
-                    lastTime = now;
-                }
-
-                const percent = totalBytes
-                    ? Math.round((downloadedBytes / totalBytes) * 100)
-                    : 0;
-
-                if (onProgress) {
-                    onProgress({
-                        delta,                 // 🔥 bytes since last chunk
-                        downloadedBytes,       // per-file total
-                        totalBytes,            // per-file total size
-                        percent,               // per-file %
-                        speed                  // bytes/sec
-                    });
-                }
-            });
-
-            res.pipe(fileStream);
-
-            fileStream.on('finish', () => {
-                fileStream.close(resolve);
-            });
-        });
-
-        request.on('error', (err) => {
-            fs.unlink(dest, () => {}); // cleanup partial file
-            reject(err);
-        });
-
-        fileStream.on('error', (err) => {
-            fs.unlink(dest, () => {});
-            reject(err);
-        });
-    });
-}
-
-ipcMain.handle('install-game', async (event, config, game) => {
-	const sendProgress = (message, type = 'secondary') => {
-		event.sender.send('install-log', message, type);
+	// The window may have been closed or moved to another page meanwhile.
+	const send = (channel, ...args) => {
+		if (!event.sender.isDestroyed()) {
+			event.sender.send(channel, ...args);
+		}
 	};
+	const log = (message, type = 'secondary') => send('install-log', message, type);
+	const progress = data => send('install-progress', data);
+	const idle = {downloadedBytes: 0, totalBytes: 0, speed: 0};
 
-	const installPath = config.installPath;
-
-    const progress = (percent, status, downloadedBytes, totalBytes, speed) => {
-        event.sender.send('install-progress', {
-            percent,
-            status,
-            downloadedBytes,
-            totalBytes,
-            speed // bytes per second
-        });
-    };
-
-    let totalBytes = 0;
-    let downloadedBytes = 0;
-    let speed = 0;
-    const percent = 0;
-
+	installing = true;
 	try {
-		sendProgress('Initializing system check...', 'primary-container');
-		progress(0, 'Fetching patch information...', 0, 0, 0);
+		progress({...idle, percent: 0, status: 'Fetching patch information...'});
+		const install = await activeInstall();
+		const {edition, path: dir} = install;
+		if (!dir) {
+			throw new InstallError('Choose the game folder first.');
+		}
 		// Force a refresh: a cached manifest is fine for a status badge, but an
 		// install has to download what's current right now.
-		const patchData = await patchManifest(game, {force: true});
-		const baseUrl = patchData.file_server;
+		const manifest = await patchManifest(edition, {force: true});
+		log(`Installing ${EDITIONS[edition].label} ${manifest.version} into ${dir}`, 'primary');
+		// Remember the folder now, so an interrupted install resumes in it.
+		// It isn't up to date again until everything below went through.
+		saveInstall(edition, {path: dir, installedVersion: null});
 
-		sendProgress('Update metadata confirmed. Downloading...', 'primary');
-		const {files} = patchData;
-
-        totalBytes = files.reduce((sum, f) => sum + f.size, 0);
-
-        const gameFolder = gameDir(installPath, game);
-        const notInstalled = baseGameError(gameFolder);
-        if (notInstalled) {
-            throw new Error(notInstalled);
-        }
-
-		const totalFiles = files.length;
-		let completedFiles = 0;
-
-		for (const file of files) {
-			const destPath = path.join(gameFolder, file.file_location);
-			sendProgress(`Checking ${file.name}...`, 'secondary');
-			const needsDownload = !fs.existsSync(destPath) || await computeFileHash(destPath) != file.hash;
-
-			if (!needsDownload) {
-				completedFiles++;
-                totalBytes -= file.size;
-				progress(percent, `Skipping ${file.file_location}`, downloadedBytes, totalBytes, speed);
-    			sendProgress(`Already downloaded ${file.name}. Skipping.`, 'secondary');
-				continue;
-			}
-
-			sendProgress(`Downloading ${file.name}...`, 'secondary');
-
-			progress(percent, `Downloading ${file.file_location}...`, downloadedBytes, totalBytes, speed);
-			fs.mkdirSync(path.dirname(destPath), {recursive: true});
-			const url = `${baseUrl}/${file.file_location}`;
-
-			let attempts = 0;
-			let valid = false;
-
-			while (attempts < 3 && !valid) {
-                await downloadFile(url, destPath, (p) => {
-                    downloadedBytes += p.delta;
-
-                    const percent = Math.round((downloadedBytes / totalBytes) * 100);
-
-                    event.sender.send('install-progress', {
-                        percent,
-                        downloadedBytes: downloadedBytes,
-                        totalBytes: totalBytes,
-                        speed: p.speed,
-                        status: `Downloading ${file.name}...`
-                    });
-                });
-
-				const hash = await computeFileHash(destPath);
-				valid = hash === file.hash;
-
-				attempts++;
-
-				if (!valid) {
-					sendProgress(`Hash mismatch, retrying (${attempts}/3)...`, 'error');
-				}
-			}
-
-			if (!valid) {
-				throw new Error(`Failed to verify ${file.file_location}`);
-			}
-
-			completedFiles++;
-			sendProgress(`${file.name} completed.`, 'primary');
-		}
-
-		const savedConfig = readConfig();
-		savedConfig.games ||= {};
-		savedConfig.games[game] ||= {};
-		savedConfig.games[game].installedVersion = patchData.version;
-		writeConfig(savedConfig);
+		const result = await updateGame(dir, manifest, {
+			required: EDITIONS[edition].required,
+			source: edition === 'native' ? nativeSource() : null,
+			repair,
+			getLinks: files => requestLinks(edition, files),
+			log,
+			progress,
+		});
 
 		// The download just replaced any settings file that differed from
 		// the manifest with its pristine copy. Write the player's choices
 		// back over them before telling them it's ready.
-		applyGameSettings(installPath, game);
+		applyGameSettings(install);
 
-		progress(100, 'Installation complete!', downloadedBytes, totalBytes, speed);
-		sendProgress('Success. You can now launch the game.', 'primary font-bold');
+		const {downloadedBytes, totalBytes, blocked} = result;
+		if (blocked.length > 0) {
+			for (const {file, reason} of blocked) {
+				log(`${file}: ${reason}`, 'error');
+			}
+			throw new InstallError(`${blocked.length} game file${blocked.length > 1 ? 's are' : ' is'} modified or from an unknown `
+				+ 'version, so there\'s no patch for it. Restore the original files (in Steam: Properties, Installed Files, '
+				+ 'Verify integrity; in Ubisoft Connect: Verify files), then install again.');
+		}
 
-		return true;
+		saveInstall(edition, {path: dir, installedVersion: manifest.version});
+		progress({percent: 100, status: 'Installation complete!', downloadedBytes, totalBytes, speed: 0});
+		log('Success. You can now launch the game.', 'primary');
+		return {success: true};
 	} catch (error) {
 		console.error('Installation failed:', error);
-		progress(0, 'Installation failed: ' + error.message, downloadedBytes, totalBytes, speed);
-		throw error;
+		log(error.message, 'error');
+		progress({...idle, percent: 0, status: 'Installation failed'});
+		return {success: false, error: error.message, noGame: error.code === 'NO_GAME'};
+	} finally {
+		installing = false;
+		// For a settings page opened after the install was started.
+		send('install-finished');
 	}
-});
-
-ipcMain.handle('detect-game-path', async () => {
-	const possiblePaths = [
-		'C:/Program Files (x86)/Ubisoft/Ubisoft Game Launcher/games/Assassin\'s Creed Brotherhood',
-		'C:/Program Files (x86)/Steam/steamapps/common/Assassin\'s Creed Brotherhood',
-		'C:/Program Files/Steam/steamapps/common/Assassin\'s Creed Brotherhood',
-		// Linux: Steam's native and Flatpak libraries (the game runs under Proton).
-		path.join(app.getPath('home'), '.local/share/Steam/steamapps/common/Assassin\'s Creed Brotherhood'),
-		path.join(app.getPath('home'), '.var/app/com.valvesoftware.Steam/.local/share/Steam/steamapps/common/Assassin\'s Creed Brotherhood'),
-	];
-
-	for (const p of possiblePaths) {
-		if (fs.existsSync(p)) {
-			return p;
-		}
-	}
-
-	return null;
 });
 
 ipcMain.handle('open-external', async (_, url) => {

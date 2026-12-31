@@ -12,6 +12,7 @@
   },
   "scripts": {
     "start": "electron .",
+    "test": "node --test",
     "build:css": "tailwindcss -i src/input.css -o vendor/tailwind.css --minify",
     "pack": "electron-builder --dir",
     "dist": "electron-builder",
@@ -50,6 +51,7 @@
       "**/*",
       "!dist/**",
       "!docs/**",
+      "!test/**",
       "!.claude/**",
       "!.github/**",
       "!src/**",

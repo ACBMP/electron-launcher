@@ -335,14 +335,15 @@
                 document.getElementById("updateBanner").classList.add("hidden");
             });
 
-            // On Linux the game runs under Wine/Proton, which the player
-            // starts themselves. The button then only writes the game's
+            // The Windows version on Linux runs under Wine/Proton, which the
+            // player starts themselves. The button then only writes the game's
             // config, so it shouldn't promise to launch anything.
-            const launchesGame = window.api.platform === "win32";
+            let launchesGame = true;
 
             async function loadStatus() {
                 await loadConfig();
-                const patch = await window.api.patchCheck("acb");
+                const patch = await window.api.patchCheck();
+                launchesGame = window.api.platform === "win32" || patch.edition === "native";
 
                 const patchEl = document.getElementById("patchStatus");
 
@@ -407,7 +408,7 @@
                     document.querySelector("#playBtn span").innerText = launchesGame ? "LAUNCHING..." : "PREPARING...";
                     let res;
                     try {
-                        res = await window.api.launchGame(config, selected.textContent);
+                        res = await window.api.launchGame(selected.textContent);
                     } catch (error) {
                         // An unexpected failure in the main process; without
                         // this the click would silently do nothing.
@@ -416,7 +417,16 @@
                         state = "play";
                         updateButton();
                     }
-                    if (!res.success) {
+                    if (res.setup) {
+                        // Settings explains what's missing and how to fix it.
+                        showUpdateBanner({
+                            icon: "error",
+                            title: "Your system needs a change first",
+                            detail: res.error,
+                            actionLabel: "Show me",
+                            onAction: () => window.api.openSettingsPage(),
+                        });
+                    } else if (!res.success) {
                         alert(res.error || "Could not launch the game");
                     } else if (res.manual) {
                         showUpdateBanner({

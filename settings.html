@@ -38,20 +38,67 @@
                     <p class="font-label text-sm uppercase tracking-[0.2em] text-on-surface-variant">System Configuration &amp; Client Update</p>
                 </div>
                 <div class="bg-surface-container p-6 space-y-6">
-                    <!-- Install Directory -->
-                    <div class="space-y-4" id="installSettingsContainer"> <div class="flex flex-col gap-1"> <label class="text-[10px] font-bold uppercase tracking-widest text-on-surface-variant">Install Directory</label>
+                    <div class="space-y-4" id="installSettingsContainer">
+                        <!-- Linux only: which version of the game -->
+                        <div class="hidden flex-col gap-2" id="editionSection">
+                            <label class="text-[10px] font-bold uppercase tracking-widest text-on-surface-variant">Game version</label>
+                            <div class="grid grid-cols-2 gap-2">
+                                <button class="edition-btn text-left p-3 border-l-4 bg-surface-container-lowest hover:bg-surface-container-high transition-colors disabled:opacity-50" data-edition="native">
+                                    <span class="block font-headline font-bold text-sm uppercase">Linux native</span>
+                                    <span class="block text-[10px] text-on-surface-variant">Starts from the launcher. No Wine needed.</span>
+                                </button>
+                                <button class="edition-btn text-left p-3 border-l-4 bg-surface-container-lowest hover:bg-surface-container-high transition-colors disabled:opacity-50" data-edition="windows">
+                                    <span class="block font-headline font-bold text-sm uppercase">Windows</span>
+                                    <span class="block text-[10px] text-on-surface-variant">You start it through Wine or Proton.</span>
+                                </button>
+                            </div>
+                        </div>
+
+                        <!-- Game folder -->
+                        <div class="flex flex-col gap-2">
+                            <label class="text-[10px] font-bold uppercase tracking-widest text-on-surface-variant" for="installPathInput">Game folder</label>
                             <div class="flex gap-2">
                                 <div class="flex-grow bg-surface-container-lowest px-4 py-3 flex items-center group">
                                     <span class="material-symbols-outlined text-xs text-outline mr-2" data-icon="folder_open">folder_open</span>
-                                    <input id="installPathInput" class="bg-transparent border-none p-0 w-full text-xs font-mono focus:ring-0 text-secondary" readonly="" type="text" value=""/>
+                                    <input id="installPathInput" class="bg-transparent border-none p-0 w-full text-xs font-mono focus:ring-0 text-secondary" readonly="" type="text" value="" placeholder="No folder chosen"/>
                                 </div>
-                                <button class="bg-surface-container-highest px-4 text-[10px] font-bold uppercase tracking-tighter hover:bg-secondary-fixed-dim transition-colors" id="changePathBtn">Change</button>
+                                <button class="bg-surface-container-highest px-4 text-[10px] font-bold uppercase tracking-tighter hover:bg-secondary-fixed-dim transition-colors disabled:opacity-50" id="changePathBtn">Change</button>
                             </div>
+                            <div class="flex items-start gap-2" role="status">
+                                <span class="material-symbols-outlined text-sm shrink-0" id="folderIcon"></span>
+                                <p class="text-xs text-on-surface-variant" id="folderStatus">Looking for the game...</p>
+                            </div>
+                            <!-- Other installs found on this computer -->
+                            <div class="hidden space-y-1" id="detectedSection">
+                                <p class="text-[10px] font-bold uppercase tracking-widest text-on-surface-variant pt-1">Found on this computer</p>
+                                <div class="space-y-1" id="detectedList"></div>
+                            </div>
+                            <details class="text-xs text-on-surface-variant">
+                                <summary class="cursor-pointer hover:text-white">Which folder is the right one?</summary>
+                                <div class="pt-2 space-y-2" id="folderHelp"></div>
+                            </details>
                         </div>
+
+                        <!-- Native version: where the original files come from -->
+                        <div class="hidden bg-surface-container-lowest p-4 space-y-3 text-xs text-on-surface-variant" id="sourceSection">
+                            <p class="font-bold text-white">The native version needs the Mac files of the game</p>
+                            <p>They belong to the game you own on Steam. Steam doesn't offer them on Linux by itself, but its console downloads them (about 10 GB):</p>
+                            <ol class="list-decimal pl-4 space-y-2">
+                                <li>Open the Steam console. <button class="underline text-primary" id="steamConsoleBtn">Open it now</button></li>
+                                <li>Paste this and press Enter:
+                                    <span class="flex gap-2 pt-1"><code class="flex-grow bg-surface-container px-2 py-1 font-mono text-secondary" id="depotCommand">download_depot 48190 48193</code>
+                                    <button class="underline text-primary" data-copy="depotCommand">Copy</button></span></li>
+                                <li>Wait until the console says the download is complete, then <button class="underline text-primary" id="recheckBtn">check again</button>.</li>
+                            </ol>
+                            <p>Already have them somewhere else? <button class="underline text-primary" id="pickSourceBtn">Choose the folder</button>. Bought the game on Ubisoft Connect? Use the Windows version instead: the Mac files only come with Steam.</p>
+                        </div>
+
+                        <!-- Native version: things the system lacks -->
+                        <div class="hidden space-y-2" id="hostSection"></div>
+
                         <!-- Start Installation Button -->
                         <div class="flex flex-col gap-4">
-                            <button id="installBtn" class="bg-primary text-on-primary py-3 font-headline font-bold uppercase tracking-widest text-sm hover:bg-secondary-fixed-dim transition-colors active:scale-95 disabled:opacity-50 disabled:cursor-not-allowed"
->Install</button>
+                            <button id="installBtn" class="bg-primary text-on-primary py-3 font-headline font-bold uppercase tracking-widest text-sm hover:bg-secondary-fixed-dim transition-colors active:scale-95 disabled:opacity-50 disabled:cursor-not-allowed" disabled>Install</button>
                         </div>
 
                         <!-- Game options. Read from, and written back into, the
@@ -133,35 +180,244 @@
         <div class="fixed top-0 left-2/4 w-px h-full bg-outline-variant opacity-5 pointer-events-none"></div>
         <div class="fixed top-0 left-3/4 w-px h-full bg-outline-variant opacity-5 pointer-events-none"></div>
         <script>
-            // settings.js (or inside a <script> in your settings page)
-            document.addEventListener("DOMContentLoaded", async () => {
-                const config = await window.api.getConfig();
-                // Elements
-                const installPathInput = document.getElementById("installPathInput");
-                if (!config.installPath) {
-                    config.installPath = await window.api.detectGamePath();
-                }
-                installPathInput.value = config.installPath || "";
-                const changePathBtn = document.getElementById("changePathBtn");
-                const installBtn = document.getElementById("installBtn");
-                if (!config.installPath) {
-                    installBtn.disabled = true;
-                }
-                const autoSaveIndicator = document.querySelector(".animate-pulse");
-                const installProgress = document.getElementById("installProgress");
-                const installStatus = document.getElementById("installStatus");
-                const installSpeed = document.getElementById("installSpeed");
-                const installSize = document.getElementById("installSize");
-                const logContainer = document.getElementById("logContainer");
-                const remotePatchVersion = document.getElementById("remotePatchVersion");
+            const $ = id => document.getElementById(id);
 
-                const installContainer = document.getElementById("installSettingsContainer");
+            // What main.js last said about the game folder.
+            let installState = null;
+            let busy = false;
 
-                document.getElementById("discordButton").addEventListener("click", () => {
-                    window.api.openExternal("https://discord.gg/Th5rm6qz5u");
+            function addLog(message, type = "secondary") {
+                const timestamp = new Date().toLocaleTimeString([], {hour12: false});
+
+                const entry = document.createElement("div");
+                entry.className = "flex gap-4 text-on-surface-variant";
+
+                const timeSpan = document.createElement("span");
+                timeSpan.className = "w-20 shrink-0 opacity-50";
+                timeSpan.textContent = `[${timestamp}]`;
+
+                const messageSpan = document.createElement("span");
+                messageSpan.className = `text-${type} break-words min-w-0`;
+                messageSpan.textContent = message;
+
+                entry.appendChild(timeSpan);
+                entry.appendChild(messageSpan);
+
+                const container = $("logContainer");
+                container.appendChild(entry);
+                container.scrollTop = container.scrollHeight; // auto-scroll
+            }
+
+            // --- Game folder --------------------------------------------------
+
+            // The folder's state in plain words: [icon, colour, text].
+            function describeFolder({path, folder, edition, source, fullDownload, detected, automatic, version, installedVersion}) {
+                const good = ["check_circle", "text-primary"];
+                const bad = ["error", "text-error"];
+                const info = ["info", "text-on-surface-variant"];
+
+                if (!path) {
+                    return [...bad, "The game wasn't found on this computer. Choose the folder it's installed in."];
+                }
+                if (installedVersion && folder.exists === false) {
+                    return [...bad, "This folder is gone. If it's on another drive or an SD card, connect that first."];
+                }
+                if (folder.state === "ok") {
+                    const where = detected.find(entry => entry.path === path)?.source;
+                    const found = `${automatic ? "Found your game" : "This is your game"}${where && where.startsWith("Installed") ? "" : where ? ` (${where})` : ""}.`;
+                    return [...good, installedVersion && installedVersion === version ? `${found} The patch is up to date.`
+                        : `${found} ${installedVersion ? "An update is available." : "Ready to install the patch."}`];
+                }
+                if (edition === "native" && source) {
+                    return [...good, `The game will be installed here, using the Mac files in ${source}.`];
+                }
+                if (fullDownload) {
+                    return [...good, "The full game will be downloaded into this folder."];
+                }
+                if (folder.state === "partial") {
+                    return [...bad, `Part of the game is missing here: ${folder.missing.map(file => file.split("/").pop()).join(", ")}. `
+                        + "Repair the game in Steam or Ubisoft Connect, or choose another folder."];
+                }
+                if (edition === "native") {
+                    return [...info, "The game will be installed here once the Mac files are available (see below)."];
+                }
+                return [...bad, "The game isn't in this folder. The launcher patches a game you already have, so install "
+                    + "Assassin's Creed Brotherhood through Steam or Ubisoft Connect first, then choose its folder."];
+            }
+
+            // The folder's lookalikes, spelled out for the platform at hand.
+            function folderHelp({platform, edition}) {
+                if (edition === "native") {
+                    return ["Any folder with about 6 GB of free space works. Keep it separate from a Windows version you may have.",
+                        "If you installed the native version by hand, choose the folder that contains \"acbnative\"."];
+                }
+                const steam = platform === "win32"
+                    ? "Steam: right-click the game in your library, Manage, Browse local files. The folder that opens is the right one, usually ...\\steamapps\\common\\Assassin's Creed Brotherhood."
+                    : "Steam: right-click the game in your library, Manage, Browse local files. The folder that opens is the right one. On a Steam Deck that works in desktop mode, also for games on the SD card.";
+                const ubisoft = platform === "win32"
+                    ? "Ubisoft Connect: open the game's page, Properties, Open folder."
+                    : "Ubisoft Connect in Wine: look inside the prefix, under drive_c/Program Files (x86)/Ubisoft/Ubisoft Game Launcher/games.";
+                return ["It's the folder that contains AssassinsCreedBrotherhood.exe. Choosing a folder close to it is fine too: the launcher looks around.",
+                    steam, ubisoft];
+            }
+
+            function textButton(label, onClick) {
+                const btn = document.createElement("button");
+                btn.className = "underline text-primary disabled:opacity-50";
+                btn.textContent = label;
+                btn.addEventListener("click", onClick);
+                return btn;
+            }
+
+            function copyText(btn, text) {
+                navigator.clipboard.writeText(text).then(() => {
+                    const label = btn.textContent;
+                    btn.textContent = "Copied";
+                    setTimeout(() => { btn.textContent = label; }, 1500);
+                });
+            }
+
+            function renderDetected({detected, path}) {
+                const others = detected.filter(entry => entry.path !== path);
+                $("detectedSection").classList.toggle("hidden", others.length === 0);
+                $("detectedList").replaceChildren(...others.map(entry => {
+                    const row = document.createElement("button");
+                    row.className = "w-full text-left bg-surface-container-lowest px-3 py-2 hover:bg-surface-container-high transition-colors disabled:opacity-50";
+                    row.disabled = busy;
+
+                    const source = document.createElement("span");
+                    source.className = "block text-xs font-bold text-white";
+                    source.textContent = entry.source + (entry.complete ? "" : " (incomplete)");
+                    const where = document.createElement("span");
+                    where.className = "block text-[10px] font-mono text-on-surface-variant break-all";
+                    where.textContent = entry.path;
+
+                    row.append(source, where);
+                    row.addEventListener("click", async () => {
+                        await window.api.useInstallDir(entry.path);
+                        await refreshInstall();
+                    });
+                    return row;
+                }));
+            }
+
+            function renderHost({host}) {
+                $("hostSection").classList.toggle("hidden", host.length === 0);
+                $("hostSection").replaceChildren(...host.map((problem, index) => {
+                    const box = document.createElement("div");
+                    box.className = "bg-surface-container-lowest border-l-4 border-error p-4 space-y-2 text-xs text-on-surface-variant";
+
+                    const title = document.createElement("p");
+                    title.className = "font-bold text-white";
+                    title.textContent = problem.title;
+                    const detail = document.createElement("p");
+                    detail.textContent = problem.detail;
+                    box.append(title, detail);
+
+                    if (problem.command) {
+                        const command = document.createElement("code");
+                        command.className = "block bg-surface-container px-2 py-1 font-mono text-secondary break-all";
+                        command.textContent = problem.command;
+                        box.append(command);
+                    }
+
+                    const actions = document.createElement("div");
+                    actions.className = "flex gap-4";
+                    if (problem.fixable) {
+                        const status = document.createElement("span");
+                        actions.append(textButton("Change it for me", async event => {
+                            event.target.disabled = true;
+                            const res = await window.api.fixHost();
+                            if (res.success) {
+                                await refreshInstall();
+                                return;
+                            }
+                            event.target.disabled = false;
+                            status.textContent = res.error;
+                            box.append(status);
+                        }));
+                    }
+                    if (problem.command) {
+                        actions.append(textButton("Copy command", event => copyText(event.target, problem.command)));
+                    }
+                    actions.append(textButton("Check again", () => refreshInstall()));
+                    box.append(actions);
+                    return box;
+                }));
+            }
+
+            function renderInstallButton(state) {
+                const btn = $("installBtn");
+                if (busy) {
+                    btn.disabled = true;
+                    btn.textContent = "Installing...";
+                    return;
+                }
+                const possible = state.path && (state.folder.state === "ok" || state.source || state.fullDownload);
+                btn.disabled = !possible;
+                btn.textContent = !state.installed || !state.installedVersion ? "Install"
+                    : state.version && state.installedVersion !== state.version ? "Update" : "Check and repair";
+            }
+
+            // Returns once the page shows the current state. `note` replaces the
+            // status line when a choice needs explaining.
+            async function refreshInstall(note) {
+                const state = await window.api.installState();
+                installState = state;
+                busy = state.installing;
+
+                $("editionSection").classList.toggle("hidden", state.platform !== "linux");
+                $("editionSection").classList.toggle("flex", state.platform === "linux");
+                document.querySelectorAll(".edition-btn").forEach(btn => {
+                    const active = btn.dataset.edition === state.edition;
+                    btn.classList.toggle("border-primary", active);
+                    btn.classList.toggle("border-transparent", !active);
+                    btn.setAttribute("aria-pressed", active);
+                    btn.disabled = busy;
                 });
 
-                document.getElementById("websiteButton").addEventListener("click", () => {
+                $("installPathInput").value = state.path || "";
+                $("installPathInput").title = state.path || "";
+                // The end of a long path says more than the start.
+                $("installPathInput").scrollLeft = $("installPathInput").scrollWidth;
+                $("changePathBtn").disabled = busy;
+                $("changePathBtn").textContent = state.path ? "Change" : "Choose";
+
+                const [icon, colour, text] = describeFolder(state);
+                $("folderIcon").textContent = icon;
+                $("folderIcon").className = `material-symbols-outlined text-sm shrink-0 ${colour}`;
+                $("folderStatus").textContent = note ? `${note} ${text}` : text;
+
+                $("folderHelp").replaceChildren(...folderHelp(state).map(line => {
+                    const p = document.createElement("p");
+                    p.textContent = line;
+                    return p;
+                }));
+                $("sourceSection").classList.toggle("hidden", state.edition !== "native"
+                    || state.folder.state === "ok" || Boolean(state.source) || state.fullDownload);
+                $("remotePatchVersion").innerText = state.version || "-";
+
+                renderDetected(state);
+                renderHost(state);
+                renderInstallButton(state);
+            }
+
+            async function install() {
+                const repair = $("installBtn").textContent === "Check and repair";
+                busy = true;
+                renderInstallButton(installState);
+                const res = await window.api.installGame({repair});
+                if (!res.success) {
+                    $("installStatus").textContent = "Failed, see the log";
+                }
+                // The page refreshes on onInstallFinished.
+            }
+
+            document.addEventListener("DOMContentLoaded", async () => {
+                $("discordButton").addEventListener("click", () => {
+                    window.api.openExternal("https://discord.gg/Th5rm6qz5u");
+                });
+                $("websiteButton").addEventListener("click", () => {
                     window.api.openExternal("https://assassins.network");
                 });
                 document.querySelectorAll("[data-url]").forEach(btn => {
@@ -170,72 +426,63 @@
                     });
                 });
 
-                // Change folder button
-                changePathBtn.addEventListener("click", async () => {
-                    const folder = await window.api.pickInstallDir();
-                    if (folder) {
-                        document.getElementById("installPathInput").value = folder;
-                        config.installPath = folder;
-                        await window.api.setConfig(config);
-                        installBtn.disabled = false;
+                // Registered on load, not on click: an install keeps running
+                // while the user visits other pages, and shows up again here.
+                window.api.onInstallLog(addLog);
+                window.api.onInstallProgress(data => {
+                    $("installProgress").style.width = `${data.percent}%`;
+                    $("installStatus").textContent = data.status;
+                    $("installSize").textContent = `${formatBytes(data.downloadedBytes)}/${formatBytes(data.totalBytes)}`;
+                    $("installSpeed").textContent = `${formatBytes(data.speed)}/s`;
+                });
+                window.api.onInstallFinished(async () => {
+                    await refreshInstall();
+                    // An install can add or change the .ini files, and with
+                    // them the options on offer.
+                    await initGameSettings();
+                });
+
+                $("changePathBtn").addEventListener("click", async () => {
+                    const choice = await window.api.pickInstallDir();
+                    if (!choice) {
+                        return;
+                    }
+                    if (choice.path) {
+                        await refreshInstall(choice.state === "ok" ? choice.note : "");
+                        await initGameSettings();
+                    } else {
+                        // Refused: keep the old folder, say why.
+                        $("folderIcon").textContent = "error";
+                        $("folderIcon").className = "material-symbols-outlined text-sm shrink-0 text-error";
+                        $("folderStatus").textContent = `${choice.note} The folder wasn't changed.`;
                     }
                 });
 
-                await initGameSettings();
-
-                function addLog(message, type = "secondary") {
-                    const timestamp = new Date().toLocaleTimeString([], {hour12: false});
-
-                    const entry = document.createElement("div");
-                    entry.className = "flex gap-4 text-on-surface-variant";
-
-                    const timeSpan = document.createElement("span");
-                    timeSpan.className = "w-20 shrink-0 opacity-50";
-                    timeSpan.textContent = `[${timestamp}]`;
-
-                    const messageSpan = document.createElement("span");
-                    messageSpan.className = `text-${type}`;
-                    messageSpan.textContent = message;
-
-                    entry.appendChild(timeSpan);
-                    entry.appendChild(messageSpan);
-
-                    logContainer.appendChild(entry);
-                    logContainer.scrollTop = logContainer.scrollHeight; // auto-scroll
-                }
-
-                window.api.onInstallLog((message, type) => {
-                    addLog(message, type);
-                });
-
-                const patch = await window.api.patchCheck("acb");
-                remotePatchVersion.innerText = patch.version;
-
-                // Start install click handler
-                installBtn.addEventListener("click", async () => {
-                    installBtn.disabled = true;
-                    installBtn.textContent = "Installing...";
-
-                    // Send install command to main process
-                    await window.api.setConfig(config);
-                    // An install can add or change the .ini files, and with
-                    // them the options on offer. A failed install already
-                    // reports itself through the progress readout.
-                    window.api.installGame(config, "acb").then(initGameSettings, () => {});
-
-                    // Listen for progress updates from main process
-                    window.api.onInstallProgress((data) => {
-                        installProgress.style.width = `${data.percent}%`;
-                        if (installStatus) installStatus.textContent = data.status;
-                        if (installSize) {
-                            installSize.textContent = `${formatBytes(data.downloadedBytes)}/${formatBytes(data.totalBytes)}`;
-                        }
-                        
-                        if (installSpeed) {
-                            installSpeed.textContent = `${formatBytes(data.speed)}/s`;
-                        }
+                document.querySelectorAll(".edition-btn").forEach(btn => {
+                    btn.addEventListener("click", async () => {
+                        await window.api.setEdition(btn.dataset.edition);
+                        await refreshInstall();
+                        await initGameSettings();
                     });
                 });
+
+                $("steamConsoleBtn").addEventListener("click", () => window.api.openSteamConsole());
+                $("recheckBtn").addEventListener("click", () => refreshInstall());
+                $("pickSourceBtn").addEventListener("click", async () => {
+                    const res = await window.api.pickNativeSource();
+                    if (res && !res.success) {
+                        $("folderStatus").textContent = res.error;
+                    } else if (res) {
+                        await refreshInstall();
+                    }
+                });
+                document.querySelectorAll("[data-copy]").forEach(btn => {
+                    btn.addEventListener("click", () => copyText(btn, $(btn.dataset.copy).textContent));
+                });
+                $("installBtn").addEventListener("click", install);
+
+                await refreshInstall();
+                await initGameSettings();
             });
 
             // --- Game options ------------------------------------------------
@@ -248,7 +495,7 @@
                 const container = document.getElementById("gameSettings");
                 const statusEl = document.getElementById("gameSettingsStatus");
 
-                const options = await window.api.getGameSettings("acb");
+                const options = await window.api.getGameSettings();
                 container.replaceChildren();
 
                 if (options.length === 0) {
@@ -273,7 +520,7 @@
                         const batch = pending;
                         pending = {};
 
-                        const res = await window.api.setGameSettings("acb", batch);
+                        const res = await window.api.setGameSettings(batch);
 
                         // A failure here means the choice was remembered but
                         // couldn't be written to disk — usually because the game
@@ -397,7 +644,7 @@
             }
 
             function formatBytes(bytes) {
-                if (bytes === 0) return "0 B";
+                if (!(bytes >= 1)) return "0 B";
                 const k = 1024;
                 const sizes = ["B", "KB", "MB", "GB"];
                 const i = Math.floor(Math.log(bytes) / Math.log(k));

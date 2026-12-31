@@ -28,19 +28,25 @@ contextBridge.exposeInMainWorld('api', {
 		ipcRenderer.on('update-status', (event, data) => callback(data)),
 
     openExternal: (url) => ipcRenderer.invoke("open-external", url),
-	// The Play button only starts the game itself on Windows; elsewhere the
-	// player launches it through Wine/Proton.
 	platform: process.platform,
-	patchCheck: (game, options) => ipcRenderer.invoke('patch-check', game, options),
+	patchCheck: () => ipcRenderer.invoke('patch-check'),
 
 	// Options read from the game's own .ini files, each with its current value.
-	getGameSettings: (game) => ipcRenderer.invoke('get-game-settings', game),
-	setGameSettings: (game, values) => ipcRenderer.invoke('set-game-settings', game, values),
-	detectGamePath: () => ipcRenderer.invoke('detect-game-path'),
-	launchGame: (config, username) => ipcRenderer.invoke('launch-game', config, username),
+	getGameSettings: () => ipcRenderer.invoke('get-game-settings'),
+	setGameSettings: values => ipcRenderer.invoke('set-game-settings', values),
+	launchGame: username => ipcRenderer.invoke('launch-game', username),
 	getConfig: () => ipcRenderer.invoke('get-config'),
 	setConfig: cfg => ipcRenderer.invoke('set-config', cfg),
+
+	// Which version of the game, and which folder it's in.
+	installState: () => ipcRenderer.invoke('install-state'),
+	setEdition: edition => ipcRenderer.invoke('set-edition', edition),
 	pickInstallDir: () => ipcRenderer.invoke('pick-install-dir'),
+	useInstallDir: dir => ipcRenderer.invoke('use-install-dir', dir),
+	pickNativeSource: () => ipcRenderer.invoke('pick-native-source'),
+	openSteamConsole: () => ipcRenderer.invoke('open-steam-console'),
+	fixHost: () => ipcRenderer.invoke('fix-host'),
+
 	openPlayPage: () => ipcRenderer.invoke('open-play-page'),
 	openSettingsPage: () => ipcRenderer.invoke('open-settings-page'),
 	openStatsPage: () => ipcRenderer.invoke('open-stats-page'),
@@ -50,9 +56,10 @@ contextBridge.exposeInMainWorld('api', {
 	getMedalHTML,
 	getBadgeText,
     getBoards: () => ipcRenderer.invoke("get-boards"),
-    installGame: (config, game) => ipcRenderer.invoke("install-game", config, game),
+    installGame: (options) => ipcRenderer.invoke("install-game", options),
     onInstallProgress: (callback) => ipcRenderer.on("install-progress", (event, data) => callback(data)),
-    onInstallLog: (callback) => ipcRenderer.on("install-log", (event, data) => callback(data)),
+    onInstallFinished: (callback) => ipcRenderer.on("install-finished", () => callback()),
+    onInstallLog: (callback) => ipcRenderer.on("install-log", (event, message, type) => callback(message, type)),
 });
 
 function getMedalHTML(badge) {

@@ -24,38 +24,67 @@ goes into each release.
 
 ## Usage
 
+You need your own copy of Assassin's Creed Brotherhood, from Steam or Ubisoft
+Connect.
+
 1. Sign in with Discord, or create an account if you don't have one yet.
-2. In **Settings**, choose a folder for the game. The patch is installed into an
-   `acb` folder inside it.
-3. Click **Install** and wait for the download to finish.
+2. Open **Settings**. The launcher looks for the game in your Steam libraries
+   (SD cards included), Ubisoft Connect and Wine prefixes. If it picked the wrong
+   one, choose another from the list or click **Change**; the page tells you
+   whether a folder is right.
+3. Click **Install**. The launcher turns your files into the multiplayer version
+   with small patches and downloads only what the retail game doesn't have.
 4. Pick the name to play as and click **Play**.
 
-### Linux
+If a file is modified or from a version the launcher doesn't know, it says so and
+leaves the file alone. Restore the originals (Steam: Properties, Installed Files,
+Verify integrity), then install again.
 
-The launcher runs natively, but the game itself runs under Wine or Proton, which
-you set up and start yourself.
+### Linux
 
 ```sh
 chmod +x acb-launcher-*.AppImage
 ./acb-launcher-*.AppImage
 ```
 
-Install the patch as above. On the Play page the button reads **Prepare**: it
-writes your login and settings into the game's config files. Then start
-`acb/ACBMP.exe` through Wine, Proton or your launcher of choice.
+Settings offers two versions of the game. Each has its own folder, and you can
+switch at any time.
 
-Click **Prepare** again if you sign in with a different account or switch
-names.
+**Linux native** starts straight from the launcher, without Wine. It's built from
+the Mac files of the game, which come with the Steam version. Steam doesn't
+install them on Linux by itself, so fetch them once with the Steam console:
+
+1. Open `steam://open/console` (Settings has a button for it).
+2. Enter `download_depot 48190 48193` and wait for it to finish (about 10 GB).
+3. Go back to Settings. The launcher finds the files and installs from them. You
+   can delete the downloaded depot afterwards.
+
+The game is a 32-bit program and needs 32-bit OpenGL drivers, and the system
+setting `vm.mmap_min_addr` lowered to 4096. The launcher checks both and shows
+what to do.
+
+**Windows** runs under Wine or Proton, which you set up and start yourself. The
+button on the Play page reads **Prepare**: it writes your login and settings into
+the game's config files. Then start `ACBMP.exe` from the game folder through Wine,
+Proton or your launcher of choice. Click **Prepare** again if you sign in with a
+different account or switch names.
 
 ## Development
 
-Requires Node.js 20 or newer.
+Requires Node.js 22.15 or newer.
 
 ```sh
 npm ci
 npm run build:css   # rebuild vendor/tailwind.css after changing classes
+npm test
 npm start
 ```
+
+`ACB_API_BASE=http://127.0.0.1:18751 npm start` runs against a local API.
+
+- `lib/detect.js` finds installs and judges folders
+- `lib/updater.js` and `lib/applypatch.js` install, patch and verify files
+- `lib/native.js` checks the system for the native version and starts it
 
 `npm run dist` builds installers for the current platform into `dist/`.
 
