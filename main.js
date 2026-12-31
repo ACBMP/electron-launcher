@@ -528,7 +528,7 @@ ipcMain.handle('register-start', async () => {
 	}
 });
 
-// Step 2 of sign-up: trade the stashed ticket + invite code + profile for an
+// Step 2 of sign-up: trade the stashed ticket + profile (+ invite code) for an
 // account and a session.
 ipcMain.handle('register-submit', async (_, profile) => {
 	if (!pendingRegistration?.ticket) {

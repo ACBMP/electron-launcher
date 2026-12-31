@@ -46,7 +46,7 @@
                         <div>
                             <h2 class="font-headline text-2xl font-bold uppercase tracking-tighter text-white mb-2">Link your Discord</h2>
                             <p class="font-body text-sm text-on-surface-variant leading-relaxed">
-                                Your Discord account identifies you on the network. You'll need an invite code from the community server to finish signing up.
+                                Your Discord account identifies you on the network.<span id="inviteNotice"></span>
                             </p>
                         </div>
                         <button class="w-full bg-primary text-on-primary font-headline font-bold uppercase py-4 tracking-tighter hover:bg-secondary-fixed-dim active:scale-[0.98] transition-all flex justify-between items-center px-6 disabled:opacity-50" type="button" id="linkDiscordBtn">
@@ -74,9 +74,10 @@
 
                         <div class="group">
                             <label class="block font-label text-[10px] uppercase tracking-[0.2em] text-on-surface-variant mb-2" for="inviteCode">
-                                Invite code
+                                Invite code<span id="inviteOptional"></span>
                             </label>
                             <input class="w-full bg-surface-container-lowest border-0 p-3 text-white font-body focus:ring-1 focus:ring-primary placeholder:text-zinc-700 transition-all uppercase tracking-widest" id="inviteCode" placeholder="XXXX-XXXX" type="text" autocomplete="off"/>
+                            <p class="font-label text-[10px] mt-1 text-on-surface-variant" id="inviteHint"></p>
                         </div>
 
                         <div class="group">
@@ -161,8 +162,21 @@
                     options.map(o => `<option value="${o.code}">${o.label}</option>`).join("");
             }
 
+            // true/false from the server; undefined on servers from before open
+            // sign-up, which need a code and say so themselves.
+            let inviteRequired;
+
+            function describeInvite() {
+                $("inviteNotice").innerText = inviteRequired === false ? ""
+                    : " You'll need an invite code from the community server to finish signing up.";
+                $("inviteOptional").innerText = inviteRequired === false ? " (optional)" : "";
+                $("inviteHint").innerText = inviteRequired === false ? "Leave this empty if you don't have one." : "";
+            }
+
             async function populatePlatforms() {
                 const options = await window.api.registerOptions();
+                inviteRequired = options.inviteRequired;
+                describeInvite();
                 const list = options.platforms || ["PC", "PS3", "PS4", "Xbox"];
 
                 $("platforms").innerHTML = list.map(p => `
@@ -186,7 +200,7 @@
                     }
                 }
 
-                $("inviteCode").focus();
+                $(inviteRequired === false ? "name" : "inviteCode").focus();
             }
 
             async function linkDiscord() {
@@ -273,7 +287,7 @@
 
                 // Cheap client-side checks so the obvious cases don't need a
                 // round trip; the server validates all of this regardless.
-                if (!profile.inviteCode) return fail("Enter your invite code");
+                if (inviteRequired && !profile.inviteCode) return fail("Enter your invite code");
                 if (!profile.name) return fail("Choose an account name");
                 if (!profile.ign.length) return fail("Enter your in-game name");
                 if (!profile.nation) return fail("Select your country");
