@@ -13,7 +13,7 @@ notes: |-
   The 32-bit OpenGL drivers must be installed.
 script:
   files:
-  - launcher: https://github.com/ACBMP/electron-launcher/releases/download/v1.1.0/acb-launcher-1.1.0.AppImage
+  - launcher: https://github.com/ACBMP/electron-launcher/releases/download/v1.1.1/acb-launcher-1.1.1.AppImage
   game:
     exe: $GAMEDIR/acb-launcher.AppImage
   installer:

@@ -12,7 +12,7 @@ notes: |-
   The launcher opens before every start: click Prepare and close it, then the game starts.
 script:
   files:
-  - launcher: https://github.com/ACBMP/electron-launcher/releases/download/v1.1.0/acb-launcher-1.1.0.AppImage
+  - launcher: https://github.com/ACBMP/electron-launcher/releases/download/v1.1.1/acb-launcher-1.1.1.AppImage
   - ubisoft: https://static3.cdn.ubi.com/orbit/launcher_installer/UbisoftConnectInstaller.exe
   game:
     exe: $GAMEDIR/drive_c/Program Files (x86)/Ubisoft/Ubisoft Game Launcher/games/Assassin's Creed Brotherhood/ACBMP.exe
