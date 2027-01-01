@@ -43,7 +43,7 @@ test('uses the release\'s SDL3, else Steam\'s, and nothing else from there', t =
 });
 
 test('reports a reserved low address', {skip: process.platform !== 'linux'}, async t => {
-	const dir = tree(tempDir(t), {min: '65536\n', ok: '4096\n'});
+	const dir = tree(tempDir(t), {min: '131072\n', ok: '65536\n'});
 	const check = file => native.checkHost(path.join(dir, 'nogame'), {minAddrFile: path.join(dir, file)});
 	assert.deepEqual((await check('min')).problems.map(p => p.id), ['mmap']);
 	assert.deepEqual((await check('ok')).problems, []);

@@ -1,0 +1,42 @@
+# Multiplayer with Wine, from a Steam copy. The game files are copied into the Wine prefix, so
+# the Steam install stays as it is. The copy sits where the launcher looks for Ubisoft's version.
+name: "Assassin's Creed Brotherhood"
+game_slug: assassins-creed-brotherhood
+version: "Multiplayer, Wine (Steam)"
+slug: assassins-creed-brotherhood-multiplayer-steam
+runner: wine
+description: "Online multiplayer on Assassins' Network"
+notes: |-
+  You need the game on Steam and a free Assassins' Network account.
+  Turn on Steam Play for all titles in Steam first, or Steam won't install the game on Linux.
+  The launcher opens before every start: click Prepare and close it, then the game starts.
+script:
+  files:
+  - launcher: https://github.com/ACBMP/electron-launcher/releases/download/v1.1.0/acb-launcher-1.1.0.AppImage
+  - steamgame: $STEAM:48190:.
+  game:
+    exe: $GAMEDIR/drive_c/Program Files (x86)/Ubisoft/Assassin's Creed Brotherhood/ACBMP.exe
+    prefix: $GAMEDIR
+    arch: win64
+  installer:
+  - task:
+      name: create_prefix
+      prefix: $GAMEDIR
+      arch: win64
+  - merge:
+      src: steamgame
+      dst: $GAMEDIR/drive_c/Program Files (x86)/Ubisoft/Assassin's Creed Brotherhood
+  - move:
+      src: launcher
+      dst: $GAMEDIR/acb-launcher.AppImage
+  - chmodx: $GAMEDIR/acb-launcher.AppImage
+  - execute:
+      file: $GAMEDIR/acb-launcher.AppImage
+      description: "In the launcher: sign in, choose Windows in Settings, click Install, then close it"
+      disable_runtime: true
+  system:
+    prelaunch_command: $GAMEDIR/acb-launcher.AppImage
+    prelaunch_wait: true
+  wine:
+    overrides:
+      dinput8: n,b

@@ -1,0 +1,26 @@
+# Multiplayer on the native Linux version. Steam owners only: it needs the Mac files.
+# Lutris runs the launcher, which installs, updates and starts the game.
+name: "Assassin's Creed Brotherhood"
+game_slug: assassins-creed-brotherhood
+version: "Multiplayer, native (Steam)"
+slug: assassins-creed-brotherhood-multiplayer-native
+runner: linux
+description: "Online multiplayer on Assassins' Network, without Wine"
+notes: |-
+  You need the game on Steam and a free Assassins' Network account.
+  The launcher explains the rest in its Settings: fetching the Mac files through the Steam
+  console (about 10 GB).
+  The 32-bit OpenGL drivers must be installed.
+script:
+  files:
+  - launcher: https://github.com/ACBMP/electron-launcher/releases/download/v1.1.0/acb-launcher-1.1.0.AppImage
+  game:
+    exe: $GAMEDIR/acb-launcher.AppImage
+  installer:
+  - move:
+      src: launcher
+      dst: $GAMEDIR/acb-launcher.AppImage
+  - chmodx: $GAMEDIR/acb-launcher.AppImage
+  system:
+    disable_runtime: true
+  install_complete_text: Start the game, sign in, open Settings and click Install.

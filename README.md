@@ -59,9 +59,11 @@ install them on Linux by itself, so fetch them once with the Steam console:
 3. Go back to Settings. The launcher finds the files and installs from them. You
    can delete the downloaded depot afterwards.
 
-The game is a 32-bit program and needs 32-bit OpenGL drivers, and the system
-setting `vm.mmap_min_addr` lowered to 4096. The launcher checks both and shows
-what to do.
+The game is a 32-bit program and needs 32-bit OpenGL drivers. The launcher
+checks that and shows what to do.
+
+On a Steam Deck, follow the [Steam Deck guide](docs/steam-deck.md). Install
+scripts for Lutris are in [lutris](lutris).
 
 **Windows** runs under Wine or Proton, which you set up and start yourself. The
 button on the Play page reads **Prepare**: it writes your login and settings into

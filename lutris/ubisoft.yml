@@ -1,0 +1,50 @@
+# Multiplayer with Wine, from a copy on Ubisoft Connect (Uplay).
+name: "Assassin's Creed Brotherhood"
+game_slug: assassins-creed-brotherhood
+version: "Multiplayer, Wine (Ubisoft Connect)"
+slug: assassins-creed-brotherhood-multiplayer-ubisoft
+runner: wine
+description: "Online multiplayer on Assassins' Network"
+notes: |-
+  You need the game on Ubisoft Connect and a free Assassins' Network account.
+  During the installation Ubisoft Connect opens: sign in, install the game to the suggested
+  folder, don't start it, and quit Ubisoft Connect from its tray icon.
+  The launcher opens before every start: click Prepare and close it, then the game starts.
+script:
+  files:
+  - launcher: https://github.com/ACBMP/electron-launcher/releases/download/v1.1.0/acb-launcher-1.1.0.AppImage
+  - ubisoft: https://static3.cdn.ubi.com/orbit/launcher_installer/UbisoftConnectInstaller.exe
+  game:
+    exe: $GAMEDIR/drive_c/Program Files (x86)/Ubisoft/Ubisoft Game Launcher/games/Assassin's Creed Brotherhood/ACBMP.exe
+    prefix: $GAMEDIR
+    arch: win64
+  installer:
+  - task:
+      name: create_prefix
+      prefix: $GAMEDIR
+      arch: win64
+  - task:
+      name: wineexec
+      prefix: $GAMEDIR
+      executable: ubisoft
+      args: /S
+  - task:
+      name: wineexec
+      prefix: $GAMEDIR
+      executable: $GAMEDIR/drive_c/Program Files (x86)/Ubisoft/Ubisoft Game Launcher/UbisoftConnect.exe
+      args: uplay://install/26
+      description: "In Ubisoft Connect: sign in, install the game, then quit Ubisoft Connect"
+  - move:
+      src: launcher
+      dst: $GAMEDIR/acb-launcher.AppImage
+  - chmodx: $GAMEDIR/acb-launcher.AppImage
+  - execute:
+      file: $GAMEDIR/acb-launcher.AppImage
+      description: "In the launcher: sign in, choose Windows in Settings, click Install, then close it"
+      disable_runtime: true
+  system:
+    prelaunch_command: $GAMEDIR/acb-launcher.AppImage
+    prelaunch_wait: true
+  wine:
+    overrides:
+      dinput8: n,b
