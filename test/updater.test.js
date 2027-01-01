@@ -215,3 +215,15 @@ test('settings files keep the player\'s values and gain new ones, other ini file
 		assert.deepEqual(leftovers(s.dir), []);
 	}
 });
+
+test('the native version\'s settings files are kept too', async t => {
+	const release = '[Input]\nAC4Controls=false\nNew=1\n';
+	const s = await setup(t, {extra: {'mods/acb2-ui.ini': release, 'mods/acb2-aa.ini': release},
+		game: {'game.exe': 'exe', 'multi/Data.forge': V2, 'sfx.pck': PCK,
+			'mods/acb2-ui.ini': '[Input]\nAC4Controls=true\n', 'mods/acb2-aa.ini': '[Maps]\nA=1\n'}});
+	s.manifest.files.push(...['mods/acb2-ui.ini', 'mods/acb2-aa.ini'].map(name => (
+		{name, file_location: name, hash: sha(release), size: release.length, access: 'public'})));
+	await s.run();
+	assert.equal(String(s.read('mods/acb2-ui.ini')), '[Input]\nAC4Controls=true\nNew=1\n');
+	assert.equal(String(s.read('mods/acb2-aa.ini')), release, 'game data follows the release');
+});
