@@ -76,3 +76,20 @@ test('explains wrong folders and never installs loose into a used one', t => {
 	assert.equal(partial.state, 'partial');
 	assert.ok(partial.missing.includes('binkw32.dll'));
 });
+
+test('legacy installPath: leftover patch files in acb don\'t hide the game', t => {
+	const leftover = {'ACBMP.exe': '', 'patch.asi': '', 'multi/DataPC.forge': ''};
+	const beside = tree(tempDir(t), {...RETAIL, ...at('acb', leftover)});
+	assert.equal(detect.legacyGameDir(beside), beside);
+
+	const plain = tree(tempDir(t), RETAIL);
+	assert.equal(detect.legacyGameDir(plain), plain);
+
+	// The layouts that already meant the subfolder still do.
+	const parent = tree(tempDir(t), at('acb', RETAIL));
+	assert.equal(detect.legacyGameDir(parent), path.join(parent, 'acb'));
+	const both = tree(tempDir(t), {...RETAIL, ...at('acb', RETAIL)});
+	assert.equal(detect.legacyGameDir(both), path.join(both, 'acb'));
+	const empty = tempDir(t);
+	assert.equal(detect.legacyGameDir(empty), path.join(empty, 'acb'));
+});

@@ -8,6 +8,7 @@ const {EDITIONS} = require('./lib/editions');
 const detect = require('./lib/detect');
 const native = require('./lib/native');
 const {updateGame, checkRequired, InstallError} = require('./lib/updater');
+const {readIniEntries, writeIni} = require('./lib/ini');
 
 const CONFIG_PATH = path.join(app.getPath('userData'), 'config.json');
 
@@ -644,11 +645,6 @@ ipcMain.handle('open-login-page', () => {
 // Set while an install runs; there's only ever one.
 let installing = false;
 
-function legacyGameDir(installPath) {
-	const nested = path.join(installPath, 'acb');
-	return !fs.existsSync(nested) && detect.isGameDir(installPath, 'windows') ? installPath : nested;
-}
-
 function currentEdition(config) {
 	if (process.platform !== 'linux') {
 		return 'windows';
@@ -666,7 +662,7 @@ function storedInstall(config, edition) {
 		return stored;
 	}
 	if (edition === 'windows' && config.installPath) {
-		return {path: legacyGameDir(config.installPath), installedVersion: config.games?.acb?.installedVersion ?? null};
+		return {path: detect.legacyGameDir(config.installPath), installedVersion: config.games?.acb?.installedVersion ?? null};
 	}
 	return null;
 }
@@ -885,156 +881,6 @@ function hostCheck(dir) {
 }
 
 ipcMain.handle('fix-host', () => native.fixMinAddr());
-
-// --- INI files -------------------------------------------------------------
-//
-// The game's .ini files are hand-editable and hold sections and keys the
-// launcher knows nothing about, so we rewrite individual entries in place
-// rather than parsing to an object and serialising it back out. Comments,
-// ordering, spacing and unknown keys all survive untouched.
-//
-// A leading ';' or '#' can't match ENTRY_RE, so commented-out entries are left
-// alone instead of being silently uncommented.
-const INI_SECTION = /^\s*\[([^\]]+)]\s*$/;
-const INI_ENTRY = /^(\s*)([A-Za-z0-9_.-]+)(\s*=\s*)(.*)$/;
-
-// Every entry in file order, with the comment lines directly above it joined
-// into one string — the settings page shows that as the option's help.
-function readIniEntries(text) {
-	const entries = [];
-	let section = '';
-	let comments = [];
-
-	for (const line of text.split(/\r?\n/)) {
-		const heading = line.match(INI_SECTION);
-
-		if (heading) {
-			section = heading[1];
-			comments = [];
-			continue;
-		}
-
-		const comment = line.match(/^\s*[;#]\s?(.*)$/);
-
-		if (comment) {
-			// A commented-out entry (";Foo=1") is a disabled option, not a
-			// description of the next one. Prose like "false = off" has
-			// spaces, which a bare entry doesn't.
-			if (!/^[A-Za-z0-9_.-]+=\S*$/.test(comment[1])) {
-				comments.push(comment[1].trim());
-			}
-
-			continue;
-		}
-
-		const entry = line.match(INI_ENTRY);
-
-		if (entry) {
-			entries.push({section, name: entry[2], raw: entry[4].trim(), comment: comments.join(' ')});
-		}
-
-		comments = [];
-	}
-
-	return entries;
-}
-
-// `updates` is keyed "Section.Key" with the casing to use if the key has to be
-// created. Returns the new file text.
-function writeIni(text, updates) {
-	const eol = text.includes('\r\n') ? '\r\n' : '\n';
-	const lines = text.split(/\r?\n/);
-
-	const pending = new Map();
-	for (const [key, value] of Object.entries(updates)) {
-		const dot = key.lastIndexOf('.');
-		pending.set(key.toLowerCase(), {
-			section: key.slice(0, dot),
-			name: key.slice(dot + 1),
-			value: String(value),
-		});
-	}
-
-	// Pass 1: rewrite entries that already exist, keeping their spelling and
-	// alignment.
-	let section = '';
-	const rewritten = lines.map(line => {
-		const heading = line.match(INI_SECTION);
-
-		if (heading) {
-			section = heading[1];
-			return line;
-		}
-
-		const entry = line.match(INI_ENTRY);
-
-		if (!entry) {
-			return line;
-		}
-
-		const key = `${section}.${entry[2]}`.toLowerCase();
-		const update = pending.get(key);
-
-		if (!update) {
-			return line;
-		}
-
-		pending.delete(key);
-		return `${entry[1]}${entry[2]}${entry[3]}${update.value}`;
-	});
-
-	if (pending.size === 0) {
-		return rewritten.join(eol);
-	}
-
-	// Pass 2: anything left didn't exist yet. Insert it at the end of its
-	// section rather than appending a second [Section] header at the bottom —
-	// both parse, but only one still looks like the file the game ships.
-	const sectionEnd = new Map();
-	section = '';
-	rewritten.forEach((line, index) => {
-		const heading = line.match(INI_SECTION);
-
-		if (heading) {
-			section = heading[1].toLowerCase();
-			sectionEnd.set(section, index + 1);
-			return;
-		}
-
-		if (line.trim()) {
-			sectionEnd.set(section, index + 1);
-		}
-	});
-
-	const missing = new Map();
-	for (const {section: name, name: key, value} of pending.values()) {
-		const list = missing.get(name) || [];
-		list.push(`${key}=${value}`);
-		missing.set(name, list);
-	}
-
-	const inserts = [];
-	for (const [name, entries] of missing) {
-		const at = sectionEnd.get(name.toLowerCase());
-
-		if (at === undefined) {
-			// Blank line before the new heading, unless the file already ends
-			// in one.
-			const spacer = rewritten.at(-1)?.trim() ? [''] : [];
-			inserts.push({at: rewritten.length, lines: [...spacer, `[${name}]`, ...entries]});
-		} else {
-			inserts.push({at, lines: entries});
-		}
-	}
-
-	// Descending, so an earlier insertion can't shift a later index.
-	inserts.sort((a, b) => b.at - a.at);
-	for (const {at, lines: added} of inserts) {
-		rewritten.splice(at, 0, ...added);
-	}
-
-	return rewritten.join(eol);
-}
 
 // --- Game settings ---------------------------------------------------------
 //
@@ -1475,9 +1321,9 @@ ipcMain.handle('install-game', async (event, {repair = false} = {}) => {
 			progress,
 		});
 
-		// The download just replaced any settings file that differed from
-		// the manifest with its pristine copy. Write the player's choices
-		// back over them before telling them it's ready.
+		// Settings files may be new, or have gained options the player already
+		// chose a value for. Write the stored choices into them before telling
+		// the player it's ready.
 		applyGameSettings(install);
 
 		const {downloadedBytes, totalBytes, blocked} = result;

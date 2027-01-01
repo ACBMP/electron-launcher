@@ -192,3 +192,26 @@ test('refuses paths outside the game folder', async t => {
 	s.manifest.files[0].file_location = '../evil.ini';
 	await assert.rejects(s.run(), /invalid path/);
 });
+
+test('settings files keep the player\'s values and gain new ones, other ini files are replaced', async t => {
+	const next = {
+		'patch.ini': '[Graphics]\nUnlockFPS=true\n; Keeps running in the background.\nPause=false\n\n[New]\nEnabled=true\n',
+		'claudia.ini': '[Credentials]\nUsername=\n',
+		'ac_relay.ini': '[Relay]\nEnabled=true\n',
+		'artifact_assault.ini': '[Maps]\nA=2\n',
+	};
+	const mine = '[Graphics]\nUnlockFPS=false\nMine=1\n';
+	const s = await setup(t, {extra: next, game: {'game.exe': 'exe', 'multi/Data.forge': V2, 'sfx.pck': PCK,
+		'patch.ini': mine, 'claudia.ini': '[Credentials]\nUsername=Me\n', 'artifact_assault.ini': '[Maps]\nA=1\n'}});
+	s.manifest.files.push(...Object.entries(next).map(([name, text]) => (
+		{name, file_location: name, hash: sha(text), size: text.length, access: 'public'})));
+	const merged = '[Graphics]\nUnlockFPS=false\nMine=1\n; Keeps running in the background.\nPause=false\n\n[New]\nEnabled=true\n';
+	for (let run = 0; run < 2; run++) {
+		await s.run();
+		assert.equal(String(s.read('patch.ini')), merged);
+		assert.equal(String(s.read('claudia.ini')), '[Credentials]\nUsername=Me\n');
+		assert.equal(String(s.read('ac_relay.ini')), next['ac_relay.ini'], 'a missing file is installed whole');
+		assert.equal(String(s.read('artifact_assault.ini')), next['artifact_assault.ini']);
+		assert.deepEqual(leftovers(s.dir), []);
+	}
+});
